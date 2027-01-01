@@ -3282,6 +3282,46 @@ describeEmbeddedPostgres("routine service live-execution coalescing", () => {
     expect((await db.select().from(issues).where(eq(issues.companyId, companyId))).filter((issue) => issue.originKind === "routine_execution")).toHaveLength(1);
   });
 
+  it("records a failed run for a scheduled trigger that cannot dispatch and still fires the rest of the tick", async () => {
+    const { companyId, agentId, projectId, routine: healthyRoutine, svc } = await seedFixture();
+    const terminatedAgentId = randomUUID();
+    await db.insert(agents).values({
+      id: terminatedAgentId,
+      companyId,
+      name: "Former engineer",
+      role: "engineer",
+      status: "terminated",
+      adapterType: "codex_local",
+    });
+    const brokenRoutine = await svc.create(companyId, {
+      projectId,
+      title: "routine without a working assignee",
+      assigneeAgentId: agentId,
+      priority: "medium",
+      status: "active",
+      concurrencyPolicy: "coalesce_if_active",
+      catchUpPolicy: "skip_missed",
+      variables: [],
+    }, {});
+    const schedule = { kind: "schedule" as const, enabled: true, cronExpression: "0 6 * * *", timezone: "UTC" };
+    const { trigger: brokenTrigger } = await svc.createTrigger(brokenRoutine.id, schedule, { requester: null });
+    const { trigger: healthyTrigger } = await svc.createTrigger(healthyRoutine.id, schedule, { requester: null });
+    await db.update(routines).set({ assigneeAgentId: terminatedAgentId }).where(eq(routines.id, brokenRoutine.id));
+    const now = new Date("2026-07-16T06:00:00.000Z");
+    const nextTick = new Date("2026-07-17T06:00:00.000Z");
+    await db.update(routineTriggers).set({ nextRunAt: new Date("2026-07-16T05:59:00.000Z") }).where(eq(routineTriggers.id, brokenTrigger.id));
+    await db.update(routineTriggers).set({ nextRunAt: now }).where(eq(routineTriggers.id, healthyTrigger.id));
+
+    expect(await svc.tickScheduledTriggers(now)).toEqual({ triggered: 1 });
+
+    expect(await db.select().from(routineRuns).where(eq(routineRuns.routineId, healthyRoutine.id)))
+      .toMatchObject([{ status: "issue_created", triggerId: healthyTrigger.id }]);
+    expect(await db.select().from(routineRuns).where(eq(routineRuns.routineId, brokenRoutine.id)))
+      .toMatchObject([{ status: "failed", triggerId: brokenTrigger.id, linkedIssueId: null, failureReason: expect.stringContaining("terminated") }]);
+    expect(await db.select().from(routineTriggers).where(eq(routineTriggers.id, brokenTrigger.id)))
+      .toMatchObject([{ nextRunAt: nextTick, lastResult: "Execution failed" }]);
+  });
+
   it("dispatches only post-cutoff scheduled routines in an armed worktree", async () => {
     const runtimeEnv = { PAPERCLIP_IN_WORKTREE: "true", PAPERCLIP_INSTANCE_ID: "worktree-routines-test" };
     const { companyId, agentId, projectId, routine: oldRoutine, svc } = await seedFixture({ runtimeEnv });

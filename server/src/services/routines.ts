@@ -1819,6 +1819,48 @@ export function routineService(
     return run;
   }
 
+  async function recordFailedScheduledRun(
+    { routine, trigger }: { routine: typeof routines.$inferSelect; trigger: typeof routineTriggers.$inferSelect },
+    error: unknown,
+  ) {
+    const triggeredAt = new Date();
+    try {
+      const run = await db.transaction(async (tx) => {
+        const txDb = tx as unknown as Db;
+        const [createdRun] = await txDb.insert(routineRuns).values({
+          companyId: routine.companyId,
+          routineId: routine.id,
+          triggerId: trigger.id,
+          source: "schedule",
+          status: "failed",
+          triggeredAt,
+          completedAt: triggeredAt,
+          failureReason: error instanceof Error ? error.message : String(error),
+          routineRevisionId: routine.latestRevisionId,
+          responsibleUserId: routine.responsibleUserId ?? null,
+        }).returning();
+        await updateRoutineTouchedState({
+          routineId: routine.id,
+          triggerId: trigger.id,
+          triggeredAt,
+          status: "failed",
+        }, txDb);
+        return createdRun;
+      });
+      await logActivity(db, {
+        companyId: routine.companyId,
+        actorType: "system",
+        actorId: "routine-scheduler",
+        action: "routine.run_triggered",
+        entityType: "routine_run",
+        entityId: run.id,
+        details: { routineId: routine.id, triggerId: trigger.id, source: "schedule", status: "failed" },
+      });
+    } catch (err) {
+      logger.warn({ err, routineId: routine.id, triggerId: trigger.id }, "failed to record failed scheduled routine run");
+    }
+  }
+
   function routineExecutionFingerprintCondition(dispatchFingerprint?: string | null, allowLegacyDefault = true) {
     if (!dispatchFingerprint) return null;
     // The "default" arm preserves coalescing against pre-migration open issues.
@@ -4794,11 +4836,9 @@ export function routineService(
         .orderBy(asc(routineTriggers.nextRunAt), asc(routineTriggers.createdAt));
 
       let triggered = 0;
-      for (const row of due) {
-
-
-        if (!canContinue()) break;
-        if (!row.trigger.nextRunAt || !row.trigger.cronExpression || !row.trigger.timezone) continue;
+      const unclaimedFailures: unknown[] = [];
+      const fireDueTrigger = async (row: (typeof due)[number], claim: { taken: boolean }) => {
+        if (!row.trigger.nextRunAt || !row.trigger.cronExpression || !row.trigger.timezone) return;
 
         // Suppress scheduled firings while the routine's project is paused. The tick is still
         // claimed and advanced to the next single cron tick (no backfill), so resume continues
@@ -4841,7 +4881,8 @@ export function routineService(
           )
           .returning({ id: routineTriggers.id })
           .then((rows) => rows[0] ?? null);
-        if (!claimed) continue;
+        if (!claimed) return;
+        claim.taken = true;
 
         if (projectPaused || worktreeSuppressed) {
           await recordSuppressedAutomaticRun({
@@ -4851,7 +4892,7 @@ export function routineService(
             reason: worktreeSuppressed ? "worktree_execution_cutoff" : "paused",
             nextRunAt: claimedNextRunAt,
           });
-          continue;
+          return;
         }
 
         const activityGate = row.routine.activityGatePolicy === "require_external_activity"
@@ -4872,7 +4913,7 @@ export function routineService(
               },
             },
           });
-          continue;
+          return;
         }
 
         for (let i = 0; i < runCount; i += 1) {
@@ -4884,7 +4925,20 @@ export function routineService(
           });
           triggered += 1;
         }
+      };
+
+      for (const row of due) {
+        if (!canContinue()) break;
+        const claim = { taken: false };
+        try {
+          await fireDueTrigger(row, claim);
+        } catch (error) {
+          logger.warn({ err: error, routineId: row.routine.id, triggerId: row.trigger.id }, "scheduled routine trigger failed");
+          if (claim.taken) await recordFailedScheduledRun(row, error);
+          else unclaimedFailures.push(error);
+        }
       }
+      if (unclaimedFailures.length > 0) throw unclaimedFailures[0];
 
       return { triggered };
     },
