@@ -1,4 +1,5 @@
 import { providerTurnStartBefore, providerTurnToolCallSourceSeq } from "./provider-turn-tool-order.js";
+import { artifactDigest } from "./artifact-digest.js";
 import type { RunnerAttachmentDownloadGrant } from "../contracts/harness-driver.js";
 import { readProviderFailure } from "../contracts/provider-failure.generated.js";
 import { providerFailureFromError } from "../drivers/provider-failure.js";
@@ -3207,9 +3208,7 @@ function approvedRunnerArtifact(runnerBinaryPath: string): {
 } {
   return {
     version: RUNNER_CLIENT_VERSION,
-    digest: `sha256:${createHash("sha256")
-      .update(readFileSync(runnerBinaryPath))
-      .digest("hex")}`,
+    digest: artifactDigest(runnerBinaryPath),
   };
 }
 
@@ -4313,8 +4312,6 @@ function acpxRunnerLaunchProfile(
   sidecarScript: string;
   sidecarScriptSha256: string;
 } {
-  const localDigest = (path: string) =>
-    `sha256:${createHash("sha256").update(readFileSync(path)).digest("hex")}`;
   let candidateAdmission: AcpxCandidateStartupAdmission | undefined;
   if (options.acpxCandidateAdmission) {
     if (!identity) throw new Error("ACPX candidate requires an actual authorized startup identity");
@@ -4348,8 +4345,8 @@ function acpxRunnerLaunchProfile(
         "runner_local_provider_artifact_incompatible: ACPX local launch must use build-owned artifacts",
       );
     }
-    const commandSha256 = localDigest(buildCommand);
-    const sidecarScriptSha256 = localDigest(buildSidecar);
+    const commandSha256 = artifactDigest(buildCommand);
+    const sidecarScriptSha256 = artifactDigest(buildSidecar);
     return {
       ...(candidateAdmission ? { candidateAdmission } : {}),
       authorityDigest: commandDigest({
@@ -4394,8 +4391,6 @@ function opencodeRunnerLaunchProfile(
   executable: string;
   executableSha256: string;
 } {
-  const localDigest = (path: string) =>
-    `sha256:${createHash("sha256").update(readFileSync(path)).digest("hex")}`;
   const usesLocalBuildOwnedDefaults =
     !options.runnerFilesystemRoot &&
     options.providerNodeCommand === undefined &&
@@ -4403,13 +4398,13 @@ function opencodeRunnerLaunchProfile(
     options.opencodeCommand === undefined;
   const commandSha256 =
     options.providerNodeCommandSha256 ??
-    (usesLocalBuildOwnedDefaults ? localDigest(command) : null);
+    (usesLocalBuildOwnedDefaults ? artifactDigest(command) : null);
   const proxyScriptSha256 =
     options.opencodeProxySha256 ??
-    (usesLocalBuildOwnedDefaults ? localDigest(proxyScript) : null);
+    (usesLocalBuildOwnedDefaults ? artifactDigest(proxyScript) : null);
   const executableSha256 =
     options.opencodeCommandSha256 ??
-    (usesLocalBuildOwnedDefaults ? localDigest(executable) : null);
+    (usesLocalBuildOwnedDefaults ? artifactDigest(executable) : null);
   if (!commandSha256 || !proxyScriptSha256 || !executableSha256) {
     throw new Error(
       "runner_remote_provider_launch_unprepared: OpenCode launch profile omitted verified artifact digests",
@@ -8010,9 +8005,9 @@ class DurablePrpCodexTransport implements CodexAppServerTransport {
       ? this.options.cursorCloudProxyPath ?? resolveBuildOwnedCliArtifact("cursor-cloud-app-server-proxy.cjs") : undefined;
     const runnerCursorCloudLaunchProfile = cursorCloudProxyPath ? {
       command: providerNodeCommand,
-      commandSha256: this.options.providerNodeCommandSha256 ?? `sha256:${createHash("sha256").update(readFileSync(providerNodeCommand)).digest("hex")}`,
+      commandSha256: this.options.providerNodeCommandSha256 ?? artifactDigest(providerNodeCommand),
       proxyScript: cursorCloudProxyPath,
-      proxyScriptSha256: this.options.cursorCloudProxySha256 ?? `sha256:${createHash("sha256").update(readFileSync(cursorCloudProxyPath)).digest("hex")}`,
+      proxyScriptSha256: this.options.cursorCloudProxySha256 ?? artifactDigest(cursorCloudProxyPath),
     } : undefined;
 
     const effectiveCodexCommand = provider === "codex"
@@ -8938,9 +8933,9 @@ class DurablePrpCodexTransport implements CodexAppServerTransport {
       ? this.options.cursorCloudProxyPath ?? resolveBuildOwnedCliArtifact("cursor-cloud-app-server-proxy.cjs") : undefined;
     const runnerCursorCloudLaunchProfile = cursorCloudProxyPath ? {
       command: providerNodeCommand,
-      commandSha256: this.options.providerNodeCommandSha256 ?? `sha256:${createHash("sha256").update(readFileSync(providerNodeCommand)).digest("hex")}`,
+      commandSha256: this.options.providerNodeCommandSha256 ?? artifactDigest(providerNodeCommand),
       proxyScript: cursorCloudProxyPath,
-      proxyScriptSha256: this.options.cursorCloudProxySha256 ?? `sha256:${createHash("sha256").update(readFileSync(cursorCloudProxyPath)).digest("hex")}`,
+      proxyScriptSha256: this.options.cursorCloudProxySha256 ?? artifactDigest(cursorCloudProxyPath),
     } : undefined;
 
     const opencodeExecutable =
